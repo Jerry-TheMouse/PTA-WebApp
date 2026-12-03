@@ -76,8 +76,8 @@ app.use("/api/announcements", announcementRoutes);
 app.use("/api/chat", chatRoutes);
 app.use("/api/push", pushRoutes);
 
-// Serve the compiled React PWA frontend from client/dist when built (Production on Render)
-const clientDistPath = path.resolve(__dirname, "../../client/dist");
+// Serve the compiled React PWA frontend from PTA-WebApp/client/dist
+const clientDistPath = path.resolve(__dirname, "../client/dist");
 if (fs.existsSync(clientDistPath)) {
   app.use(
     express.static(clientDistPath, {
