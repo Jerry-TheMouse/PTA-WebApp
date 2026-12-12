@@ -1,5 +1,6 @@
+import { useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
-import { Megaphone, MessageCircle, Users, School, UserCircle } from "lucide-react";
+import { Megaphone, MessageCircle, Users, School, UserCircle, WifiOff } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
 import { useNotifications } from "../context/NotificationContext";
@@ -14,6 +15,21 @@ export default function AppLayout() {
   const { user } = useAuth();
   const { unreadChatCount } = useSocket();
   const { unreadAnnouncements } = useNotifications();
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
+
+  useEffect(() => {
+    const goOnline = () => setIsOnline(true);
+    const goOffline = () => setIsOnline(false);
+
+    window.addEventListener("online", goOnline);
+    window.addEventListener("offline", goOffline);
+    return () => {
+      window.removeEventListener("online", goOnline);
+      window.removeEventListener("offline", goOffline);
+    };
+  }, []);
 
   const navItems =
     user?.role === "admin"
@@ -103,6 +119,30 @@ export default function AppLayout() {
             )}
           </div>
         </header>
+
+        {/* Global Offline Mode Notice */}
+        {!isOnline && (
+          <div
+            style={{
+              backgroundColor: "var(--cream-dark)",
+              borderBottom: "1px solid var(--border-color)",
+              color: "var(--brown-dark)",
+              padding: "9px 16px",
+              fontSize: "0.82rem",
+              fontWeight: 600,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              textAlign: "center",
+            }}
+          >
+            <WifiOff size={15} style={{ color: "var(--danger)", flexShrink: 0 }} />
+            <span>
+              You are offline — Viewing saved announcements and messages. Reconnect to send messages or view new posts.
+            </span>
+          </div>
+        )}
 
         <main className="main-container">
           <Outlet />

@@ -1,14 +1,21 @@
-const CACHE_NAME = "lamion-pta-v2";
+const CACHE_NAME = "lamion-pta-v3";
 const STATIC_ASSETS = [
   "/",
+  "/index.html",
   "/manifest.json",
   "/offline.html",
+  "/PTAlogo.png",
   "/pwa-icon.svg",
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
+    caches.open(CACHE_NAME).then(async (cache) => {
+      // Cache each static asset safely so one missing file never blocks installation
+      await Promise.allSettled(
+        STATIC_ASSETS.map((assetUrl) => cache.add(assetUrl))
+      );
+    })
   );
 });
 
@@ -42,41 +49,53 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Page navigations (e.g., opening PWA or pulling down to refresh on /chat or /announcements)
   if (request.mode === "navigate") {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          if (response && response.status === 200) {
+            const copyForRoute = response.clone();
+            const copyForShell = response.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(request, copyForRoute);
+              cache.put("/", copyForShell);
+            });
+          }
           return response;
         })
         .catch(async () => {
-          const cachedPage = await caches.match(request);
-          if (cachedPage) return cachedPage;
+          // Offline: load the cached React app shell so cached messages & announcements open normally
+          const cachedRoute = await caches.match(request);
+          if (cachedRoute) return cachedRoute;
           const cachedRoot = await caches.match("/");
           if (cachedRoot) return cachedRoot;
+          const cachedIndex = await caches.match("/index.html");
+          if (cachedIndex) return cachedIndex;
           return caches.match("/offline.html");
         })
     );
     return;
   }
 
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      return (
-        cached ||
-        fetch(request)
+  // Static assets (React JS/CSS bundles, icons, fonts): cache-first, then save new files automatically
+  if (url.origin === self.location.origin) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        const networkFetch = fetch(request)
           .then((response) => {
-            if (response && response.status === 200 && url.origin === self.location.origin) {
+            if (response && response.status === 200) {
               const copy = response.clone();
               caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
             }
             return response;
           })
-          .catch(() => undefined)
-      );
-    })
-  );
+          .catch(() => cached);
+
+        return cached || networkFetch;
+      })
+    );
+  }
 });
 
 self.addEventListener("push", (event) => {

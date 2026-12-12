@@ -1,7 +1,12 @@
-import { useEffect, useState } from "react";
-import { Megaphone, PlusCircle, Trash2, Calendar, CheckCircle2 } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Megaphone, PlusCircle, Trash2, Calendar, CheckCircle2, WifiOff } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { useSocket } from "../context/SocketContext";
 import { apiRequest } from "../services/api";
+import {
+  getCachedAnnouncements,
+  saveCachedAnnouncements,
+} from "../utils/offlineCache";
 
 const formatDateTime = (iso) => {
   if (!iso) return "";
@@ -16,38 +21,113 @@ const formatDateTime = (iso) => {
 
 export default function AnnouncementsPage() {
   const { user } = useAuth();
+  const { socket } = useSocket();
   const isAdmin = user?.role === "admin";
 
-  const [announcements, setAnnouncements] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
+  const [announcements, setAnnouncements] = useState(() => {
+    const cached = getCachedAnnouncements(user?._id);
+    return cached.items || [];
+  });
+  const [loading, setLoading] = useState(() => {
+    const cached = getCachedAnnouncements(user?._id);
+    return (cached.items || []).length === 0;
+  });
+  const [viewingCachedOnly, setViewingCachedOnly] = useState(false);
+
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState("Announcement");
   const [content, setContent] = useState("");
   const [posting, setPosting] = useState(false);
   const [feedback, setFeedback] = useState({ type: "", text: "" });
 
-  const loadAnnouncements = async () => {
+  const loadAnnouncements = useCallback(async () => {
+    if (!user?._id) return;
+
+    // Show saved posts immediately while checking the server
+    const cached = getCachedAnnouncements(user._id);
+    if (cached.items?.length > 0) {
+      setAnnouncements(cached.items);
+      setLoading(false);
+    }
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setViewingCachedOnly(true);
+      setLoading(false);
+      return;
+    }
+
     try {
       const data = await apiRequest("/announcements");
-      setAnnouncements(data.announcements || []);
+      const freshList = data.announcements || [];
+      setAnnouncements(freshList);
+      saveCachedAnnouncements(user._id, freshList);
+      setViewingCachedOnly(false);
 
-      // If there were unread announcements, mark them read now that the user opened the feed
       if (data.unreadCount > 0) {
         await apiRequest("/announcements/mark-read", { method: "POST" });
       }
     } catch (err) {
-      setFeedback({ type: "error", text: err.message || "Failed to load announcements." });
+      // Keep showing cached announcements instead of wiping the page
+      setViewingCachedOnly(true);
+      if ((cached.items || []).length === 0) {
+        setFeedback({
+          type: "error",
+          text: "Unable to load new announcements. Please check your internet connection.",
+        });
+      }
     } finally {
       setLoading(false);
     }
-  };
+  }, [user?._id]);
 
   useEffect(() => {
     loadAnnouncements();
-  }, []);
+
+    const handleOnline = () => {
+      setIsOnline(true);
+      loadAnnouncements();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      setViewingCachedOnly(true);
+    };
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [loadAnnouncements]);
+
+  // Add newly posted announcements live and save them to offline cache
+  useEffect(() => {
+    if (!socket || !user?._id) return;
+
+    const handleNewAnnouncement = ({ announcement }) => {
+      if (!announcement) return;
+      setAnnouncements((prev) => {
+        if (prev.some((item) => item._id === announcement._id)) return prev;
+        const updated = [announcement, ...prev];
+        saveCachedAnnouncements(user._id, updated);
+        return updated;
+      });
+    };
+
+    socket.on("new_announcement", handleNewAnnouncement);
+    return () => socket.off("new_announcement", handleNewAnnouncement);
+  }, [socket, user?._id]);
 
   const handlePost = async (e) => {
     e.preventDefault();
+    if (!isOnline) {
+      setFeedback({ type: "error", text: "You are offline. Reconnect to publish a post." });
+      return;
+    }
+
     setFeedback({ type: "", text: "" });
     setPosting(true);
 
@@ -57,7 +137,11 @@ export default function AnnouncementsPage() {
         body: JSON.stringify({ title, category, content }),
       });
 
-      setAnnouncements((prev) => [data.announcement, ...prev]);
+      setAnnouncements((prev) => {
+        const updated = [data.announcement, ...prev];
+        saveCachedAnnouncements(user._id, updated);
+        return updated;
+      });
       setTitle("");
       setContent("");
       setCategory("Announcement");
@@ -70,11 +154,16 @@ export default function AnnouncementsPage() {
   };
 
   const handleDelete = async (id) => {
+    if (!isOnline) return;
     if (!window.confirm("Delete this announcement?")) return;
 
     try {
       await apiRequest(`/announcements/${id}`, { method: "DELETE" });
-      setAnnouncements((prev) => prev.filter((item) => item._id !== id));
+      setAnnouncements((prev) => {
+        const updated = prev.filter((item) => item._id !== id);
+        saveCachedAnnouncements(user._id, updated);
+        return updated;
+      });
     } catch (err) {
       setFeedback({ type: "error", text: err.message || "Failed to delete announcement." });
     }
@@ -120,6 +209,7 @@ export default function AnnouncementsPage() {
                   placeholder="e.g. General PTA Assembly Meeting"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
+                  disabled={!isOnline}
                   required
                 />
               </div>
@@ -130,6 +220,7 @@ export default function AnnouncementsPage() {
                   className="input-control"
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
+                  disabled={!isOnline}
                 >
                   <option value="Announcement">Announcement</option>
                   <option value="Memo">School Memo</option>
@@ -147,14 +238,25 @@ export default function AnnouncementsPage() {
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
                 style={{ resize: "vertical" }}
+                disabled={!isOnline}
                 required
               />
             </div>
 
             <div>
-              <button type="submit" className="btn btn-primary" disabled={posting}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={posting || !isOnline}
+              >
                 <PlusCircle size={17} />
-                <span>{posting ? "Publishing..." : "Publish to Feed"}</span>
+                <span>
+                  {!isOnline
+                    ? "Internet Required to Publish"
+                    : posting
+                    ? "Publishing..."
+                    : "Publish to Feed"}
+                </span>
               </button>
             </div>
           </form>
@@ -169,6 +271,8 @@ export default function AnnouncementsPage() {
           justifyContent: "space-between",
           marginBottom: 14,
           padding: "0 2px",
+          flexWrap: "wrap",
+          gap: 8,
         }}
       >
         <div>
@@ -179,6 +283,20 @@ export default function AnnouncementsPage() {
             Official updates from Lamion Walking (ANNEX) Primary School
           </p>
         </div>
+
+        {(!isOnline || viewingCachedOnly) && (
+          <span
+            className="role-pill"
+            style={{
+              backgroundColor: "var(--cream-dark)",
+              color: "var(--brown-dark)",
+              gap: 5,
+            }}
+          >
+            <WifiOff size={13} />
+            <span>Saved Offline Copy</span>
+          </span>
+        )}
       </div>
 
       {!isAdmin && feedback.text && (
@@ -196,10 +314,14 @@ export default function AnnouncementsPage() {
         <div className="card" style={{ textAlign: "center", padding: 36 }}>
           <Megaphone size={34} style={{ color: "var(--brown-warm)", marginBottom: 10 }} />
           <h3 style={{ color: "var(--brown-dark)", fontSize: "1rem" }}>
-            No Announcements Posted Yet
+            {!isOnline
+              ? "No Saved Announcements Yet"
+              : "No Announcements Posted Yet"}
           </h3>
           <p style={{ color: "var(--text-muted)", fontSize: "0.86rem", marginTop: 4 }}>
-            Official school memos and announcements will appear here.
+            {!isOnline
+              ? "Connect to the internet once to download school posts for offline viewing."
+              : "Official school memos and announcements will appear here."}
           </p>
         </div>
       ) : (
@@ -260,7 +382,8 @@ export default function AnnouncementsPage() {
                   type="button"
                   className="btn-tiny-logout"
                   onClick={() => handleDelete(item._id)}
-                  title="Delete announcement"
+                  disabled={!isOnline}
+                  title={isOnline ? "Delete announcement" : "Reconnect to delete"}
                 >
                   <Trash2 size={14} />
                   <span>Delete</span>
